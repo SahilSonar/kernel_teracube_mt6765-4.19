@@ -47,6 +47,9 @@
 
 #ifdef CONFIG_UNAME_OVERRIDE
 #include <linux/string_helpers.h>
+#include <linux/spinlock.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
 #endif
 
 #include <linux/compat.h>
@@ -1214,19 +1217,119 @@ DECLARE_RWSEM(uts_sem);
 #endif
 
 #ifdef CONFIG_UNAME_OVERRIDE
+static char uname_override_release[65] = CONFIG_UNAME_OVERRIDE_STRING;
+static char uname_override_target[65] = CONFIG_UNAME_OVERRIDE_TARGET;
+static DEFINE_RWLOCK(uname_override_lock);
+
+static ssize_t uname_spoof_release_show(struct kobject *kobj,
+					struct kobj_attribute *attr, char *buf)
+{
+	unsigned long flags;
+	ssize_t len;
+
+	read_lock_irqsave(&uname_override_lock, flags);
+	len = scnprintf(buf, PAGE_SIZE, "%s\n", uname_override_release);
+	read_unlock_irqrestore(&uname_override_lock, flags);
+
+	return len;
+}
+
+static ssize_t uname_spoof_release_store(struct kobject *kobj,
+					 struct kobj_attribute *attr,
+					 const char *buf, size_t count)
+{
+	unsigned long flags;
+	size_t len = min(count, (size_t)(sizeof(uname_override_release) - 1));
+
+	write_lock_irqsave(&uname_override_lock, flags);
+	memcpy(uname_override_release, buf, len);
+	if (len > 0 && uname_override_release[len - 1] == '\n')
+		len--;
+	uname_override_release[len] = '\0';
+	write_unlock_irqrestore(&uname_override_lock, flags);
+
+	return count;
+}
+
+static ssize_t uname_spoof_target_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	unsigned long flags;
+	ssize_t len;
+
+	read_lock_irqsave(&uname_override_lock, flags);
+	len = scnprintf(buf, PAGE_SIZE, "%s\n", uname_override_target);
+	read_unlock_irqrestore(&uname_override_lock, flags);
+
+	return len;
+}
+
+static ssize_t uname_spoof_target_store(struct kobject *kobj,
+					struct kobj_attribute *attr,
+					const char *buf, size_t count)
+{
+	unsigned long flags;
+	size_t len = min(count, (size_t)(sizeof(uname_override_target) - 1));
+
+	write_lock_irqsave(&uname_override_lock, flags);
+	memcpy(uname_override_target, buf, len);
+	if (len > 0 && uname_override_target[len - 1] == '\n')
+		len--;
+	uname_override_target[len] = '\0';
+	write_unlock_irqrestore(&uname_override_lock, flags);
+
+	return count;
+}
+
+static struct kobj_attribute release_attribute = __ATTR(
+	release, 0644, uname_spoof_release_show, uname_spoof_release_store);
+static struct kobj_attribute target_attribute =
+	__ATTR(target, 0644, uname_spoof_target_show, uname_spoof_target_store);
+
+static struct attribute *uname_spoof_attrs[] = {
+	&release_attribute.attr,
+	&target_attribute.attr,
+	NULL,
+};
+
+static struct attribute_group uname_spoof_attr_group = {
+	.attrs = uname_spoof_attrs,
+	.name = "uname_spoof",
+};
+
+static int __init uname_spoof_init(void)
+{
+    if (sysfs_create_group(kernel_kobj, &uname_spoof_attr_group)) {
+        pr_err("uname_spoof: failed to create /sys/kernel/uname_spoof\n");
+        return -ENOMEM;
+    }
+
+    return 0;
+}
+device_initcall(uname_spoof_init);
+
 static void override_custom_release(char __user *release, size_t len)
 {
 	char *buf;
+	unsigned long flags;
 
+	read_lock_irqsave(&uname_override_lock, flags);
+	if (uname_override_target[0] == '\0') {
+		read_unlock_irqrestore(&uname_override_lock, flags);
+		return;
+	}
+	read_unlock_irqrestore(&uname_override_lock, flags);
 	buf = kstrdup_quotable_cmdline(current, GFP_KERNEL);
 	if (buf == NULL)
 		return;
 
-	if (strstr(buf, CONFIG_UNAME_OVERRIDE_TARGET)) {
-		copy_to_user(release, CONFIG_UNAME_OVERRIDE_STRING,
-			       strlen(CONFIG_UNAME_OVERRIDE_STRING) + 1);
+	read_lock_irqsave(&uname_override_lock, flags);
+	if (strstr(buf, uname_override_target)) {
+		copy_to_user(release, uname_override_release,
+			     strlen(uname_override_release) + 1);
 	}
 
+	read_unlock_irqrestore(&uname_override_lock, flags);
 	kfree(buf);
 
 }
