@@ -100,7 +100,29 @@ fi
 
 MERGE_LIST=$*
 SED_CONFIG_EXP="s/^\(# \)\{0,1\}\(CONFIG_[a-zA-Z0-9_]*\)[= ].*/\2/p"
-TMP_FILE=$(mktemp ./.tmp.config.XXXXXXXXXX)
+TMP_DIR=""
+for candidate in \
+	"${KCONFIG_CONFIG:+$(dirname "$KCONFIG_CONFIG")}" \
+	"${OUTPUT}" \
+	"${TMPDIR}" \
+	"/tmp"
+do
+	if [ -n "$candidate" ] && [ -d "$candidate" ] && [ -w "$candidate" ]; then
+		TMP_DIR="$candidate"
+		break
+	fi
+done
+
+if [ -n "$TMP_DIR" ]; then
+	TMP_FILE=$(mktemp "${TMP_DIR%/}/.tmp.config.XXXXXXXXXX") || TMP_FILE=""
+else
+	TMP_FILE=$(mktemp ./.tmp.config.XXXXXXXXXX) || TMP_FILE=""
+fi
+
+if [ -z "$TMP_FILE" ]; then
+	echo "Failed to create temporary config file" >&2
+	exit 1
+fi
 
 echo "Using $INITFILE as base"
 cat $INITFILE > $TMP_FILE
